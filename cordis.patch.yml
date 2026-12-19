@@ -1,0 +1,6 @@
+# dsh-universal-preview bundle patch
+#
+# Installed through the CLI/plugin manager the bundle row is mounted from here.
+- insert:
+    - id: dsh-universal-preview
+      name: 'dsh-universal-preview'

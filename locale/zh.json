@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "全能预览",
+    "description": "补上内置预览不支持的格式：视频/音频流式播放、压缩包、字体、字幕、3D 模型、EPUB、TOML、Intel HEX、AVIF/HEIC/TIFF 图片。"
+  }
+}
