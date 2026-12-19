@@ -1,7 +1,5 @@
 # dsh-universal-preview
 
-[![check](https://github.com/JulyFai/dsh-universal-preview/actions/workflows/check.yml/badge.svg)](https://github.com/JulyFai/dsh-universal-preview/actions/workflows/check.yml)
-
 DSH（DeepSeek Harness）右侧栏「全能预览」插件：内置文档预览不支持的格式，在这里补上，点开文件就能看，不用再跳到文件夹里用系统程序打开。
 
 纯客户端解析 + 一个小宿主路由，零第三方运行时依赖：视频音频走 HTTP Range 流式传输，压缩包/字体/模型/EPUB 全部在页面里解。
