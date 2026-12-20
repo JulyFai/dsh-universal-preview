@@ -1,9 +1,13 @@
 {
   "name": "dsh-universal-preview",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH 右侧栏全能预览：视频/音频流式播放，压缩包、字体、字幕、3D 模型、EPUB、TOML、Intel HEX、HEIC/AVIF/TIFF 等内置预览不支持的格式",
   "type": "module",
   "main": "lib/index.js",
+  "author": {
+    "name": "JulyFai",
+    "url": "https://github.com/JulyFai"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JulyFai/dsh-universal-preview.git"

@@ -8,8 +8,8 @@ DSH（DeepSeek Harness）右侧栏「全能预览」插件：内置文档预览�
 
 | 类别 | 后缀 | 预览内容 |
 | --- | --- | --- |
-| 视频 | `mp4` `m4v` `mov` `webm` `ogv` `mkv` `3gp` `avi` `wmv` `flv` | 带控制条的播放器，走 HTTP Range 流式传输，长视频不会整份读进内存；同名字幕 `.vtt` / `.srt` 自动挂上 |
-| 音频 | `mp3` `wav` `ogg` `oga` `opus` `m4a` `aac` `flac` `weba` `wma` `aiff` `aif` `amr` `mka` | 音频台 + 时长/体积，支持字幕 |
+| 视频 | `mp4` `m4v` `mov` `webm` `ogv` `mkv` `3gp` `avi` `wmv` `flv` | 自绘控制条（播放/暂停、可拖进度条、缓冲条、音量、全屏、CC），走 HTTP Range 流式传输；同名字幕 `.vtt` / `.srt` 自动挂上 |
+| 音频 | `mp3` `wav` `ogg` `oga` `opus` `m4a` `aac` `flac` `weba` `wma` `aiff` `aif` `amr` `mka` | 音频台 + 同一套自绘控制条（进度可拖、字幕可开关） |
 | 压缩包 | `zip` `jar` `war` `apk` `tar` `tgz` `gz` `tar.gz` | 条目树；点条目看文本、图片或二进制大小 |
 | 压缩包（仅识别） | `7z` `rar` `xz` `bz2` `zst` `lz4` | 说明浏览器端不支持解压，给出下载链接 |
 | 字体 | `ttf` `otf` `ttc` `woff` `woff2` | 实际加载后渲染样张（中英文、数字、标点、字号阶梯） |
@@ -65,6 +65,7 @@ test/archives.mjs     # 内存里造 zip / tar / tgz 验证解析（仓库自包
 
 - 完整字节加载受宿主 32 MiB 上限限制，更大的压缩包/字体/模型只能下载后看。
 - 视频音频能不能解码取决于 Chromium：MKV / HEVC / AVI / WMA 常放不了，播放器会给出提示和下载入口。
+- 自绘控制条没有画中画按钮；替换原生控制条是有意的——原生进度条在部分宿主布局里拖不动。
 - 压缩包内部条目文本最多 200 KB；7z/rar/xz/bz2/zst 只识别不解压。
 - 3D 为 Canvas2D 软件渲染，没有 WebGL；超大模型会掉帧。glTF 只画三角形，忽略蒙皮/动画。
 - EPUB 只渲染文字，样式、图片、目录层级不还原。
@@ -75,9 +76,29 @@ test/archives.mjs     # 内存里造 zip / tar / tgz 验证解析（仓库自包
 node scripts/build.mjs    # 改完 src/client/*.js 后重建 lib/client.js
 node test/parsers.mjs
 node test/archives.mjs
+
+# 真浏览器验证（本机 Edge + 一个音视频文件）
+node tools/ui-seek.mjs "D:\path\to\sample.mp4"    # 用真实 bundle 渲染播放器、模拟拖动进度条并断言 seeked
+node tools/media-seek.mjs "D:\path\to\sample.mp4" # 只验证宿主 Range 路由在 Chromium 里可拖
 ```
 
 改完源码要重建 `lib/client.js` 并让 DSH 重新组合一次（插件页里把这一行开关拨一下，或重启 DSH）；客户端代码通过 Client HMR 到达已打开的页面。
+
+`tools/ui-seek.mjs` 首次运行会从 jsDelivr 拉一次 React 18 UMD（缓存在 `tools/.vendor/`，已 gitignore），并用无头 MS Edge 驱动。
+
+## 更新日志
+
+### 0.1.1
+
+- 视频/音频播放器换成自绘控制条：播放/暂停、可拖进度条（普通 DOM range 输入）、缓冲进度、音量、全屏、字幕 CC、快捷键；
+  修复原生 `<video controls>` 进度条在右侧栏窄容器里无法拖动的问题。
+- 元信息条新增「可拖 0:00–1:30」徽标显示浏览器报告的 seekable 区间；跳转 1.2 秒未生效时播放器下方直接提示。
+- 新增 `tools/ui-seek.mjs`：用真实 `lib/client.js` + React 18 UMD + 无头 Edge 渲染播放器并模拟拖动进度条，断言 seeked。
+- 测试改为自包含（zip/tar/tgz 在内存里生成），新增 GitHub Actions `check` 工作流（重建比对 + 语法检查 + 测试）。
+
+### 0.1.0
+
+- 首个版本：右侧栏预览视频/音频、压缩包、字体、字幕、3D 模型、EPUB、TOML、Intel HEX、HEIC/AVIF/TIFF。
 
 ## License
 
