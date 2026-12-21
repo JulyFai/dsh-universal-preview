@@ -25,6 +25,7 @@ const factory = new Function('React', 'h', 'document', 'window', `${code}\nretur
   parseToml, parseIntelHex, readZip, readTar, sniffArchive, entriesOf,
   parseStlBinary, parseStlAscii, parseObj, parsePly, buildTriangles,
   parseSrtVtt, parseAss, htmlToText, joinPath, fmtSize, fmtTime,
+  describeWav, mediaErrorText,
 };`);
 
 const api = factory(ReactStub, () => null, undefined, undefined);
@@ -129,6 +130,26 @@ const text = api.htmlToText('<html><head><title>t</title></head><body><h1>Hi</h1
 check('html text', text.includes('Hi') && text.includes('A & B') && !text.includes('x()'), JSON.stringify(text));
 
 check('join path', api.joinPath('OEBPS', '../Text/a.xhtml') === 'Text/a.xhtml', api.joinPath('OEBPS', '../Text/a.xhtml'));
+
+// --- WAV header description (used by the media error card) -----------------
+const wavHeader = new Uint8Array(64);
+const wavView = new DataView(wavHeader.buffer);
+wavHeader.set(new TextEncoder().encode('RIFF'), 0);
+wavView.setUint32(4, 12946602, true);
+wavHeader.set(new TextEncoder().encode('WAVE'), 8);
+wavHeader.set(new TextEncoder().encode('fmt '), 12);
+wavView.setUint32(16, 16, true);
+wavView.setUint16(20, 1, true);      // PCM
+wavView.setUint16(22, 2, true);      // stereo
+wavView.setUint32(24, 48000, true);  // 48 kHz
+wavView.setUint32(28, 192000, true); // byte rate
+wavView.setUint16(32, 4, true);      // block align
+wavView.setUint16(34, 16, true);     // 16 bit
+wavHeader.set(new TextEncoder().encode('data'), 36);
+wavView.setUint32(40, 12946560, true);
+const described = api.describeWav(wavHeader);
+check('wav describe', described.includes('PCM') && described.includes('48000 Hz') && described.includes('16 bit'), described);
+check('media error text', api.mediaErrorText(4, (key) => key) === 'media.errorUnsupported', api.mediaErrorText(4, (key) => key));
 
 const failed = results.filter((r) => !r.ok);
 for (const r of results) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detail && !r.ok ? ` — ${r.detail}` : ''}`);

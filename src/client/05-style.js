@@ -11,6 +11,8 @@ const STYLE = `
 .dup-notice-text { color: var(--dsw-text-secondary, #888); line-height: 1.6; }
 .dup-button { display: inline-block; margin-top: 10px; padding: 5px 12px; border-radius: 7px; border: 1px solid var(--dsw-border-strong, rgba(128,128,128,.4)); background: var(--dsw-surface-base, transparent); color: inherit; text-decoration: none; font-size: 12px; cursor: pointer; }
 .dup-button:hover { background: var(--dsw-surface-hover, rgba(128,128,128,.12)); }
+.dup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.dup-actions .dup-button { margin-top: 0; }
 .dup-chip { padding: 1px 6px; border-radius: 99px; border: 1px solid var(--dsw-border-subtle, rgba(128,128,128,.3)); font-size: 11px; color: var(--dsw-text-secondary, #888); white-space: nowrap; }
 .dup-center { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--dsw-text-secondary, #888); }
 

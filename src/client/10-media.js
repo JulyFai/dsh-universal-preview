@@ -8,6 +8,76 @@ function isAudioPath(p) {
   return AUDIO_EXTENSIONS.has(extOf(p));
 }
 
+/** Human-readable name for one of Chromium's four media error codes. */
+function mediaErrorText(code, t) {
+  switch (Number(code)) {
+    case 1: return t('media.errorAborted');
+    case 2: return t('media.errorNetwork');
+    case 3: return t('media.errorDecode');
+    case 4: return t('media.errorUnsupported');
+    default: return t('media.errorUnknown');
+  }
+}
+
+/** Describe a WAV header from the first bytes of the file: codec, channels, rate, bit depth. */
+function describeWav(bytes) {
+  if (bytes.length < 12) return '';
+  const tag = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  const form = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+  if (tag !== 'RIFF' || form !== 'WAVE') return '';
+  const names = {
+    1: 'PCM', 2: 'MS ADPCM', 3: 'IEEE float', 6: 'A-law', 7: 'µ-law',
+    0x11: 'IMA ADPCM', 0x55: 'MP3-in-WAV', 0xfffe: 'Extensible',
+  };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  let info = '';
+  while (offset + 8 <= bytes.length) {
+    const id = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    const size = view.getUint32(offset + 4, true);
+    if (id === 'fmt ' && offset + 24 <= bytes.length) {
+      const formatTag = view.getUint16(offset + 8, true);
+      const channels = view.getUint16(offset + 10, true);
+      const sampleRate = view.getUint32(offset + 12, true);
+      const bits = view.getUint16(offset + 22, true);
+      const label = names[formatTag] ?? `tag 0x${formatTag.toString(16)}`;
+      info = `${label} · ${channels}ch · ${sampleRate} Hz · ${bits} bit`;
+    } else if (id === 'data') {
+      if (info) info += ` · data ${fmtSize(size)}`;
+      break;
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return info;
+}
+
+/** Ask the host route what it actually returned for this file, for the error card. */
+async function probeRoute(src, ext) {
+  try {
+    const response = await fetch(src, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-63' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    let bytes = new Uint8Array(0);
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch {
+      bytes = new Uint8Array(0);
+    }
+    return {
+      status: response.status,
+      type: response.headers.get('content-type') ?? '',
+      range: response.headers.get('content-range') ?? '',
+      length: response.headers.get('content-length') ?? '',
+      format: ext === 'wav' ? describeWav(bytes) : '',
+    };
+  } catch (error) {
+    return { status: 0, type: '', length: '', format: '', failure: String(error?.message ?? error) };
+  }
+}
+
 /** Inline control icons; the player never depends on the host icon set. */
 function PlayerIcon(props) {
   const paths = {
@@ -96,8 +166,15 @@ function MediaPlayer(props) {
     };
     const onEnded = () => patch({ playing: false });
     const onMediaError = () => {
-      const code = media.error ? media.error.code : 0;
-      if (typeof onError === 'function') onError(code);
+      const error = media.error;
+      if (typeof onError === 'function') {
+        onError({
+          code: error ? error.code : 0,
+          message: error ? error.message : '',
+          networkState: media.networkState,
+          readyState: media.readyState,
+        });
+      }
     };
     media.addEventListener('loadedmetadata', onLoaded);
     media.addEventListener('durationchange', onDurationChange);
@@ -292,20 +369,52 @@ function MediaBody(props) {
   const t = makeT(props);
   const { path: filePath, resource } = useHostPath(props);
   const resourceStatus = resource?.status;
-  const [error, setError] = React.useState(false);
+  const [error, setError] = React.useState(undefined);
   const [duration, setDuration] = React.useState(0);
   const [size, setSize] = React.useState(0);
   const [subtitle, setSubtitle] = React.useState('');
   const [seekable, setSeekable] = React.useState('');
+  const [attempt, setAttempt] = React.useState(0);
+  const [openState, setOpenState] = React.useState('');
 
-  const src = filePath ? routeUrl('/media', { p: filePath }) : '';
+  // `r` busts the browser's media cache on retry; without it a failed element
+  // keeps answering from the same buffered response.
+  const src = filePath
+    ? routeUrl('/media', attempt === 0 ? { p: filePath } : { p: filePath, r: String(attempt) })
+    : '';
   const audio = isAudioPath(filePath);
 
   React.useEffect(() => {
-    setError(false);
+    setError(undefined);
+    setOpenState('');
     setDuration(0);
     setSeekable('');
-  }, [filePath]);
+  }, [filePath, attempt]);
+
+  /** Collect what the media element and our own route say, so the card can be specific. */
+  const reportError = React.useCallback((detail) => {
+    setError({ ...detail, route: undefined });
+    if (!filePath) return;
+    probeRoute(src, extOf(filePath)).then((route) => {
+      setError((current) => (current === undefined ? current : { ...current, route }));
+    });
+  }, [src, filePath]);
+
+  const openInSystem = React.useCallback(async () => {
+    setOpenState(t('media.opening'));
+    try {
+      const response = await fetch(routeUrl('/open', {}), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath }),
+      });
+      const body = await response.json().catch(() => undefined);
+      setOpenState(response.ok ? t('media.opened') : `${t('media.openFailed')}: ${body?.error ?? response.status}`);
+    } catch (failure) {
+      setOpenState(`${t('media.openFailed')}: ${String(failure?.message ?? failure)}`);
+    }
+  }, [filePath, t]);
 
   React.useEffect(() => {
     if (!filePath) return undefined;
@@ -356,10 +465,40 @@ function MediaBody(props) {
   const meta = [audio ? t('media.audio') : t('media.video'), size ? fmtSize(size) : '', duration ? fmtTime(duration) : ''];
 
   if (error) {
+    const route = error.route;
+    const rows = [
+      [t('media.errCode'), `${mediaErrorText(error.code, t)}${error.message ? ` — ${error.message}` : ''}`],
+      route === undefined
+        ? [t('media.errHttp'), t('common.loading')]
+        : [t('media.errHttp'), route.failure
+            ? `${t('media.errProbeFailed')}: ${route.failure}`
+            : `HTTP ${route.status} · ${route.type || '-'}${route.length ? ` · ${fmtSize(Number(route.length))}` : ''}`],
+      route?.format ? [t('media.errAudioFormat'), route.format] : null,
+      error.networkState !== undefined ? [t('media.errNetworkState'), String(error.networkState)] : null,
+    ].filter(Boolean);
     return h('div', { className: 'dup-body' },
       h(MetaBar, { name, items: meta }),
-      h(Notice, { title: t('media.error'), text: t('media.errorHint') },
-        h('a', { className: 'dup-button', href: `${src}&dl=1` }, t('media.download'))));
+      h('div', { className: 'dup-scroll' },
+        h('div', { className: 'dup-notice' },
+          h('div', { className: 'dup-notice-title' }, t('media.errorTitle')),
+          h('div', { className: 'dup-notice-text' }, t('media.errorHint')),
+          h('div', { className: 'dup-kv' }, rows.map(([label, value], index) => [
+            h('span', { key: `k${index}`, className: 'dup-kv-key' }, label),
+            h('span', { key: `v${index}`, className: 'dup-mono' }, value),
+          ]).flat()),
+          h('div', { className: 'dup-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dup-button',
+              onClick: () => { setOpenState(''); setAttempt((value) => value + 1); },
+            }, t('media.retry')),
+            h('button', {
+              type: 'button',
+              className: 'dup-button',
+              onClick: openInSystem,
+            }, t('media.openSystem')),
+            h('a', { className: 'dup-button', href: `${src}&dl=1` }, t('media.download'))),
+          openState ? h('div', { className: 'dup-notice-text' }, openState) : null)));
   }
 
   return h('div', { className: 'dup-body' },
@@ -377,7 +516,7 @@ function MediaBody(props) {
       subtitle,
       name,
       t,
-      onError: () => setError(true),
+      onError: reportError,
       onMeta: (value) => setDuration(value),
       onSeekable: (value) => setSeekable(value),
     }));
