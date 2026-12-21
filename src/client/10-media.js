@@ -4,6 +4,62 @@ const AUDIO_EXTENSIONS = new Set([
   'mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', 'weba', 'wma', 'aiff', 'aif', 'amr', 'mka',
 ]);
 
+/**
+ * Last playback position per file. The sidebar can remount the preview body
+ * (resource reload, tab switch), and a fresh <video> starts at 0 — which reads
+ * as "my seek did not work". Restoring the position makes seeking sticky.
+ */
+const playbackPositions = new Map();
+const POSITION_TTL_MS = 10 * 60 * 1000;
+
+function rememberPosition(filePath, time) {
+  if (!filePath || !Number.isFinite(time) || time <= 0) return;
+  playbackPositions.set(filePath, { time, at: Date.now() });
+}
+
+function recallPosition(filePath) {
+  const entry = playbackPositions.get(filePath);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > POSITION_TTL_MS) {
+    playbackPositions.delete(filePath);
+    return undefined;
+  }
+  return entry.time;
+}
+
+/**
+ * Move the playhead. When the element reports no seekable range it silently
+ * ignores `currentTime`, so restart it on a media fragment (`#t=`) instead: the
+ * browser then requests that byte offset while loading.
+ * @returns whether the fragment path was taken.
+ */
+function assignSeek(media, value, source) {
+  let seekableCount = 0;
+  try {
+    seekableCount = media.seekable ? media.seekable.length : 0;
+  } catch {
+    seekableCount = 0;
+  }
+  if (seekableCount === 0 && media.readyState === 0 && typeof source === 'string' && source !== '') {
+    media.addEventListener('loadedmetadata', () => {
+      try { media.currentTime = value; } catch { /* the player's verify step reports it */ }
+    }, { once: true });
+    try {
+      media.src = `${source.split('#')[0]}#t=${value.toFixed(3)}`;
+      media.load();
+    } catch {
+      return false;
+    }
+    return true;
+  }
+  try {
+    media.currentTime = value;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function isAudioPath(p) {
   return AUDIO_EXTENSIONS.has(extOf(p));
 }
@@ -101,10 +157,12 @@ function PlayerIcon(props) {
  * draggable even where the native Chromium control bar cannot be.
  */
 function MediaPlayer(props) {
-  const { src, audio, subtitle, t, onError, onMeta, onSeekable } = props;
+  const { src, audio, subtitle, t, onError, onMeta, onSeekable, path: mediaPath } = props;
   const ref = React.useRef(null);
   const wrapRef = React.useRef(null);
   const draggingRef = React.useRef(false);
+  const pendingRef = React.useRef(undefined);
+  const lastRecordRef = React.useRef(0);
   const [state, setState] = React.useState({
     playing: false,
     time: 0,
@@ -114,6 +172,7 @@ function MediaPlayer(props) {
     muted: false,
     seekable: '',
     seekFailed: false,
+    seekFailedReason: '',
     waiting: false,
   });
   const [cc, setCc] = React.useState(Boolean(subtitle));
@@ -137,13 +196,24 @@ function MediaPlayer(props) {
     const onLoaded = () => {
       patch({ duration: Number.isFinite(media.duration) ? media.duration : 0 });
       patch({ seekable: seekableText() });
+      // Restore where the user was: a remounted body otherwise starts at 0 and
+      // looks like the seek was ignored.
+      const saved = recallPosition(mediaPath);
+      if (saved !== undefined && Number.isFinite(media.duration) && saved < media.duration - 1.5
+          && Math.abs((media.currentTime || 0) - saved) > 1.5) {
+        try { media.currentTime = saved; } catch { /* the fragment path below will retry */ }
+      }
       if (typeof onMeta === 'function') onMeta(media.duration || 0);
       if (typeof onSeekable === 'function') onSeekable(seekableText());
     };
     const onDurationChange = () => patch({ duration: Number.isFinite(media.duration) ? media.duration : 0 });
     const onTime = () => {
-      if (draggingRef.current) return;
-      patch({ time: media.currentTime || 0 });
+      const now = Date.now();
+      if (!draggingRef.current) patch({ time: media.currentTime || 0 });
+      if (now - lastRecordRef.current > 1000) {
+        lastRecordRef.current = now;
+        rememberPosition(mediaPath, media.currentTime || 0);
+      }
     };
     const onProgress = () => {
       let end = 0;
@@ -161,8 +231,11 @@ function MediaPlayer(props) {
     const onVolume = () => patch({ volume: media.volume, muted: media.muted });
     const onSeeking = () => patch({ seekFailed: false });
     const onSeeked = () => {
+      pendingRef.current = undefined;
+      rememberPosition(mediaPath, media.currentTime || 0);
       patch({ seekFailed: false });
       patch({ seekable: seekableText() });
+      patch({ time: media.currentTime || 0 });
     };
     const onEnded = () => patch({ playing: false });
     const onMediaError = () => {
@@ -208,7 +281,18 @@ function MediaPlayer(props) {
       media.removeEventListener('ended', onEnded);
       media.removeEventListener('error', onMediaError);
     };
-  }, [patch, onError, onMeta, onSeekable, subtitle, cc]);
+  }, [patch, onError, onMeta, onSeekable, subtitle, cc, mediaPath]);
+
+  // A drag can end outside the slider; without this the position label freezes.
+  React.useEffect(() => {
+    const clear = () => { draggingRef.current = false; };
+    window.addEventListener('pointerup', clear);
+    window.addEventListener('pointercancel', clear);
+    return () => {
+      window.removeEventListener('pointerup', clear);
+      window.removeEventListener('pointercancel', clear);
+    };
+  }, []);
 
   const duration = state.duration;
   const progress = duration > 0 ? Math.min(100, (state.time / duration) * 100) : 0;
@@ -224,15 +308,30 @@ function MediaPlayer(props) {
   const seekTo = (value) => {
     const media = ref.current;
     if (!media || !Number.isFinite(value)) return;
+    const token = { value, fastSeek: false };
+    pendingRef.current = token;
     patch({ time: value, seekFailed: false });
-    media.currentTime = value;
-    const expected = value;
-    window.setTimeout(() => {
+    rememberPosition(mediaPath, value);
+    assignSeek(media, value, src);
+
+    // Verify after a real wait: a pending seek on a still-loading element needs
+    // more than a second, and a false alarm is worse than a late one. A keyframe
+    // seek (fastSeek) gets one retry before the UI admits defeat.
+    const verify = (delay) => window.setTimeout(() => {
+      if (pendingRef.current !== token) return; // a 'seeked' arrived meanwhile
       const current = ref.current;
-      if (current && Math.abs(current.currentTime - expected) > 1.5) {
-        patch({ seekFailed: true });
+      const target = token.value;
+      if (current && Math.abs((current.currentTime || 0) - target) <= 2) return;
+      if (!token.fastSeek && current && typeof current.fastSeek === 'function') {
+        token.fastSeek = true;
+        try { current.fastSeek(target); } catch { /* fall through to the hint */ }
+        verify(2500);
+        return;
       }
-    }, 1200);
+      const reason = stateRef.current.seekable ? 'media.seekRefused' : 'media.seekUnavailable';
+      patch({ seekFailed: true, seekFailedReason: reason });
+    }, delay);
+    verify(4000);
   };
 
   const onFullscreen = () => {
@@ -311,7 +410,10 @@ function MediaPlayer(props) {
         value: state.time,
         disabled: !(duration > 0),
         'aria-label': t('media.seek'),
-        onPointerDown: () => { draggingRef.current = true; },
+        onPointerDown: (event) => {
+          draggingRef.current = true;
+          try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* capture is optional */ }
+        },
         onPointerUp: (event) => {
           draggingRef.current = false;
           seekTo(Number(event.currentTarget.value));
@@ -362,7 +464,7 @@ function MediaPlayer(props) {
       onClick: toggleCc,
     }, h('span', { className: 'dup-cc-label' }, 'CC')) : null),
   duration === 0 && !state.waiting ? h('div', { className: 'dup-player-hint' }, t('media.noDuration')) : null,
-  state.seekFailed ? h('div', { className: 'dup-player-hint is-warn' }, t('media.seekFailed')) : null);
+  state.seekFailed ? h('div', { className: 'dup-player-hint is-warn' }, t(state.seekFailedReason || 'media.seekFailed')) : null);
 }
 
 function MediaBody(props) {
@@ -515,6 +617,7 @@ function MediaBody(props) {
       audio,
       subtitle,
       name,
+      path: filePath,
       t,
       onError: reportError,
       onMeta: (value) => setDuration(value),

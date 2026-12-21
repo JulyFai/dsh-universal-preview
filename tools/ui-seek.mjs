@@ -109,7 +109,9 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><title>harness</t
       };
       const container = document.getElementById('root');
       container.style.cssText = 'width:720px;height:420px;display:flex';
-      window.ReactDOM.createRoot(container).render(window.React.createElement(body, props));
+      const root = window.ReactDOM.createRoot(container);
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      root.render(window.React.createElement(body, props));
 
       const video = await new Promise((resolve, reject) => {
         const started = Date.now();
@@ -161,6 +163,24 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><title>harness</t
       result.currentTime = video.currentTime;
       result.passed = Math.abs(video.currentTime - target) < 2;
       result.steps.push('seek completed');
+
+      // A remount (what the sidebar does on a resource reload) must keep the position.
+      await sleep(900);
+      root.render(null);
+      await sleep(400);
+      root.render(window.React.createElement(body, props));
+      const again = await new Promise((resolve, reject) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+          const found = document.querySelector('video, audio');
+          if (found && found.readyState >= 1) { clearInterval(timer); resolve(found); }
+          else if (Date.now() - started > 8000) { clearInterval(timer); reject(new Error('remounted media never became ready')); }
+        }, 50);
+      });
+      await sleep(600);
+      result.remount = { currentTime: again.currentTime, expected: target };
+      result.remountOk = Math.abs(again.currentTime - target) < 3;
+      result.steps.push(result.remountOk ? 'position restored after remount' : 'position LOST after remount');
     } catch (error) {
       result.error = String(error && error.message || error);
       result.passed = false;
@@ -277,7 +297,7 @@ try {
   const requests = await (await fetch('http://127.0.0.1:18100/__log')).json();
   console.log('media requests:', JSON.stringify(requests));
   console.log('result:', JSON.stringify(result, null, 1));
-  if (!result || result.passed !== true) code = 1;
+  if (!result || result.passed !== true || result.remountOk !== true) code = 1;
 } catch (error) {
   console.error('failed:', error.message);
   code = 1;
